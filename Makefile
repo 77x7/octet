@@ -25,6 +25,8 @@ test:
 	./build/test_haptics
 	cc -std=c11 -Wall -Wextra -Werror -Isrc -o build/test_trigfx src/trigfx.c tests/test_trigfx.c
 	./build/test_trigfx
+	cc -std=gnu11 -Wall -Wextra -Werror -Itests/ps5stub -Isrc -o build/test_rings src/haptics.c src/hapticmap.c tests/test_rings.c -lm
+	./build/test_rings
 
 ifdef PS5_PAYLOAD_SDK
 include $(PS5_PAYLOAD_SDK)/toolchain/prospero.mk

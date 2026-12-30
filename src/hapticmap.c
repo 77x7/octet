@@ -174,8 +174,8 @@ void haptics_drive(haptics_env *e, const haptics_tune *t, float dt, int live, fl
     *large = motor(&e->large, l, 45, 70, dt, t->min_large, t);
     *small = motor(&e->small, s, 25, 40, dt, t->min_small, t);
     if (live && t->grain && e->body > gate && e->peak < 0.12f && trig_r <= 0 && hit <= gate) {
-        float g = taps(e, e->body, dt);
-        *small = g > 0 ? (uint8_t)(110 + 1.4f * (float)t->grain * (0.3f + 7 * e->body)) : 0;
+        float v = 110 + 1.4f * (float)t->grain * (0.3f + 7 * e->body);
+        *small = taps(e, e->body, dt) > 0 ? (uint8_t)(v > 255 ? 255 : v) : 0;
     } else {
         e->tap_left = 0;
     }

@@ -89,6 +89,19 @@ int main(int argc, char **argv)
         }
         CHECK(on > 60 && on < 240 && edges > 30, "soft texture: on %d of 300, %d taps", on, edges);
     }
+    {   /* its taps grow with the effect up to the motor's maximum, never past it and round to almost nothing */
+        int k, a, weakest = 255;
+        for (a = 60; a < 120; a++) {
+            memset(&e, 0, sizeof e);
+            for (k = 0; k < 60; k++) {
+                for (i = 0; i < HAPTICS_N; i++) s[i] = 0.001f * (float)a * sinf(0.0942f * (float)(k * 32 + i));
+                haptics_feed(&e, s);
+                haptics_drive(&e, &t, 5.33f, 1, 0, 0, &l, &h);
+                if (k > 30 && e.tap_left == 8 && h < weakest) weakest = h;      /* a tap just begun */
+            }
+        }
+        CHECK(weakest > 110, "a strong soft texture's weakest tap: %d", weakest);
+    }
     {   /* pitch: a low wave turns the large motor, a high one the small */
         int hz, k;
         for (hz = 40; hz <= 320; hz *= 2) {

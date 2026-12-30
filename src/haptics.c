@@ -16,8 +16,10 @@
 
 #define T_READ    4             /* ms between reads */
 #define T_LOOK    3000          /* ms between looks for the rings */
+#define T_QUIET   500           /* ms without new samples: only the triggers are felt */
 #define T_STALE   60            /* ms without new samples: silence, whatever the envelope says */
-#define N_RING    4
+#define T_GONE    5000          /* ms without new samples: the ring is given up */
+#define N_RING    16            /* pads in rings: four in each */
 
 typedef struct {
     uint64_t base;
@@ -29,7 +31,7 @@ typedef struct {
 } ring;
 
 static ring g_ring[N_RING];
-static int g_n, g_on, g_said = -1;
+static int g_n, g_again, g_on, g_said = -1;    /* g_again: a pad may be missing here, look when it is time */
 static haptics_tune g_tune = HAPTICS_TUNE_DEFAULT;
 int haptics_rate = 4;
 static char g_path[128];
@@ -76,8 +78,20 @@ static int read_tail(uint64_t base, uint32_t *wp, uint8_t *buf)
     return mdbg_copyout(g_pid, (intptr_t)(base + h[1] - (uint32_t)len), buf, (size_t)len) == 0 ? len : -1;
 }
 
+/* The pad's ring that was written last: an old one can still be there beside it. -1 if none. */
+static int ring_of(uint32_t device)
+{
+    int i, best = -1;
+    for (i = 0; i < g_n; i++)
+        if (g_ring[i].device == device && (best < 0 || g_ring[i].fresh_at > g_ring[best].fresh_at)) best = i;
+    return best;
+}
+
+/* The rings there are now. One already followed goes on as it was; a new one counts once it is written. */
 static void look(long now)
 {
+    static ring was[N_RING];
+    int n_was = g_n, j;
     static const uint8_t all[16] = { 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255 };
     int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_VMMAP, 0 };
     uint8_t caps[16], *b = NULL, *p, tail[HAPTICS_TAIL];
@@ -86,7 +100,6 @@ static void look(long now)
     float s[6 * HAPTICS_N];
     size_t n = 0;
 
-    g_n = 0;
     if (!authid || kernel_get_ucred_caps(me, caps) != 0) return;
     kernel_set_ucred_authid(me, 0x4800000000010003ULL);
     kernel_set_ucred_caps(me, all);
@@ -98,6 +111,8 @@ static void look(long now)
     }
     kernel_set_ucred_authid(me, authid);
     kernel_set_ucred_caps(me, caps);
+    memcpy(was, g_ring, sizeof was);
+    g_n = 0;
     if (b)
         for (p = b; p + 16 <= b + n && g_n < N_RING;) {
             struct kinfo_vmentry *k = (struct kinfo_vmentry *)p;
@@ -108,12 +123,15 @@ static void look(long now)
                 for (lane = 0; len > 0 && lane < 4 && g_n < N_RING; lane++) {
                     if (haptics_blocks(tail, len, s, 1, &lane, ids) < 1) break;
                     if (ids[lane] == 0xFFFFFFFFu) continue;
+                    for (j = 0; j < n_was; j++)
+                        if (was[j].base == k->kve_start && was[j].lane == lane && was[j].device == ids[lane]) break;
+                    if (j < n_was) { g_ring[g_n++] = was[j]; continue; }
+                    memset(&g_ring[g_n], 0, sizeof g_ring[g_n]);
                     g_ring[g_n].device = ids[lane];
-                    memset(&g_ring[g_n].env, 0, sizeof g_ring[g_n].env);
                     g_ring[g_n].lane = lane;
                     g_ring[g_n].base = k->kve_start;
                     g_ring[g_n].wp = wp;
-                    g_ring[g_n++].fresh_at = now;
+                    g_ring[g_n++].fresh_at = now - T_QUIET - 1;
                 }
             }
             p += k->kve_structsize;
@@ -133,9 +151,9 @@ void haptics_poll(long now, int wanted)
     int i;
 
     if (!g_on || !wanted) return;
-    if (!g_n) {
-        if (now - g_look_at < T_LOOK) return;
+    if ((!g_n || g_again) && now - g_look_at >= T_LOOK) {
         g_look_at = now;
+        g_again = 0;
         look(now);
         return;
     }
@@ -144,9 +162,11 @@ void haptics_poll(long now, int wanted)
         ring *r = &g_ring[i];
         uint32_t was = r->wp, ids[4];
         int len = read_tail(r->base, &r->wp, tail), n, n0, fresh;
-        if (len < 0 || now - r->fresh_at > 5000) {      /* gone, or no longer written: look again */
-            g_n = 0;
-            return;
+        if (len < 0 || now - r->fresh_at > T_GONE) {    /* gone, or no longer written: this one only */
+            uint32_t device = r->device;
+            g_ring[i--] = g_ring[--g_n];
+            g_again |= ring_of(device) < 0;             /* the pad may be in a new one */
+            continue;
         }
         if (!len) continue;
         fresh = r->wp > was ? (int)((r->wp - was + HAPTICS_BLOCK - 1) / HAPTICS_BLOCK) : 2;
@@ -156,7 +176,7 @@ void haptics_poll(long now, int wanted)
         for (n0 = 0; n0 < 4; n0++) {                    /* a pad that joined since: look again */
             int j, known = ids[n0] == 0xFFFFFFFFu;
             for (j = 0; j < g_n; j++) known |= g_ring[j].device == ids[n0];
-            if (!known) { g_n = 0; g_look_at = now - T_LOOK; return; }
+            g_again |= !known;
         }
         if (ids[r->lane] != r->device) continue;
         {
@@ -184,7 +204,7 @@ void haptics_get(long now, int slot, uint32_t device, float trig_l, float trig_r
 {
     static const haptics_env none;
     float dt = (float)(now - g_drive_at[slot]);
-    int i, best = -1;
+    int i, best;
 
     g_drive_at[slot] = now;
     *large = *small = 0;
@@ -208,9 +228,8 @@ void haptics_get(long now, int slot, uint32_t device, float trig_l, float trig_r
         return;
     }
     if (!g_on) return;
-    for (i = 0; i < g_n; i++)
-        if (g_ring[i].device == device) best = i;
-    if (best < 0 || now - g_ring[best].fresh_at > 500) {
+    best = ring_of(device);
+    if (best < 0 || now - g_ring[best].fresh_at > T_QUIET) {
         if (best >= 0) g_ring[best].env = none;
         haptics_drive(&g_still[slot], &g_tune, dt, 0, trig_l, trig_r, large, small);
         return;

@@ -18,6 +18,13 @@ int main(void)
     CHECK(trigfx_level(&t, gun, 160, 1300) == 0, "past it is still");
     CHECK(trigfx_level(&t, gun, 80, 1400) == 0, "no second tick on the way back");
     CHECK(trigfx_level(&t, gun, 0, 1500) == 0, "released");
+    CHECK(trigfx_level(&t, gun, 255, 1600) > 0.9f, "a digital trigger, or a pull faster than the reports, breaks too");
+    CHECK(trigfx_level(&t, gun, 255, 1700) == 0, "once");
+    CHECK(trigfx_level(&t, gun, 0, 1800) == 0 && trigfx_level(&t, gun, 255, 1900) > 0.9f, "and again at the next pull");
+    CHECK(trigfx_level(&t, off, 255, 2000) == 0, "effect off while held");
+    CHECK(trigfx_level(&t, gun, 255, 2100) == 0, "an effect that arrives while the trigger is held is no shot");
+    CHECK(trigfx_level(&t, gun, 255, 2110) == 0, "nor later");
+    CHECK(trigfx_level(&t, gun, 0, 2200) == 0 && trigfx_level(&t, gun, 255, 2300) > 0.9f, "the next pull is");
     memset(&t, 0, sizeof t);
     CHECK(trigfx_level(&t, buzz, 128, 0) > 0.9f && trigfx_level(&t, buzz, 0, 1) == 0, "vibration only while pressed");
     for (n = 0; n < 1000; n++) on += trigfx_level(&t, slow, 100, n) > 0;
